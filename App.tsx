@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Topic, ProcessingStatus, LogEntry, SummarizedArticle } from './types';
 import TopicSelector from './components/TopicSelector';
 import StatusLog from './components/StatusLog';
@@ -10,11 +10,15 @@ function App() {
   const [selectedTopics, setSelectedTopics] = useState<Topic[]>([]);
   const [status, setStatus] = useState<ProcessingStatus>('IDLE');
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
   
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
+  // Audio Player State
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState(1.0);
+  
+  const audioRef = useRef<HTMLAudioElement>(null);
 
   const addLog = (message: string, type: LogEntry['type'] = 'info') => {
     setLogs(prev => [...prev, {
@@ -38,7 +42,11 @@ function App() {
     
     setStatus('FETCHING_RSS');
     setLogs([]);
-    setAudioBuffer(null);
+    setAudioUrl(null);
+    setCurrentTime(0);
+    setDuration(0);
+    setIsPlaying(false);
+
     addLog("Initializing executive brief generation...");
 
     try {
@@ -59,12 +67,9 @@ function App() {
       addLog("Analyzing content and generating summaries...");
       
       const summarizedArticles: SummarizedArticle[] = [];
-      
-      // Target ~500-600 words total @ 50 words per summary => ~10-12 articles total.
       const TARGET_TOTAL_ARTICLES = 12;
       const quotaPerTopic = Math.ceil(TARGET_TOTAL_ARTICLES / selectedTopics.length);
 
-      // Select articles evenly across topics, taking the newest ones first
       const articlesToProcess = selectedTopics.flatMap(topic => {
         const topicArticles = articles.filter(a => a.topic === topic);
         return topicArticles.slice(0, quotaPerTopic);
@@ -74,16 +79,9 @@ function App() {
 
       for (const article of articlesToProcess) {
         addLog(`Processing: "${article.title.substring(0, 40)}..."`);
-        
-        // Draft Summary
         const draftSummary = await summarizeArticle(article);
-        if (!draftSummary) {
-          addLog("Failed to summarize, skipping.", "warning");
-          continue;
-        }
+        if (!draftSummary) continue;
 
-        // Verification
-        addLog("Verifying factual consistency (Embedding Check)...", "info");
         const { score, isVerified } = await verifySummary(article.description || article.title, draftSummary);
         
         if (isVerified) {
@@ -113,7 +111,10 @@ function App() {
       const buffer = await generateAudioBrief(summarizedArticles);
       
       if (buffer) {
-        setAudioBuffer(buffer);
+        addLog("Encoding audio...", 'info');
+        const wavBlob = bufferToWav(buffer);
+        const url = URL.createObjectURL(wavBlob);
+        setAudioUrl(url);
         addLog("Audio brief ready.", 'success');
         setStatus('COMPLETED');
       } else {
@@ -127,38 +128,64 @@ function App() {
     }
   };
 
-  const playAudio = useCallback(() => {
-    if (!audioBuffer) return;
+  // --- AUDIO PLAYER CONTROLS ---
 
-    if (!audioContextRef.current) {
-      audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+  const togglePlay = () => {
+    if (!audioRef.current) return;
+    if (isPlaying) {
+      audioRef.current.pause();
+    } else {
+      audioRef.current.play();
     }
+  };
 
-    // Stop if currently playing
-    if (sourceNodeRef.current) {
-      try {
-        sourceNodeRef.current.stop();
-      } catch (e) { /* ignore */ }
+  const handleTimeUpdate = () => {
+    if (audioRef.current) {
+      setCurrentTime(audioRef.current.currentTime);
     }
+  };
 
-    const source = audioContextRef.current.createBufferSource();
-    source.buffer = audioBuffer;
-    source.connect(audioContextRef.current.destination);
-    source.onended = () => setIsPlaying(false);
-    
-    source.start();
-    sourceNodeRef.current = source;
-    setIsPlaying(true);
-  }, [audioBuffer]);
-
-  const stopAudio = useCallback(() => {
-    if (sourceNodeRef.current) {
-      try {
-        sourceNodeRef.current.stop();
-      } catch (e) { /* ignore */ }
-      setIsPlaying(false);
+  const handleLoadedMetadata = () => {
+    if (audioRef.current) {
+      setDuration(audioRef.current.duration);
     }
-  }, []);
+  };
+
+  const handleEnded = () => {
+    setIsPlaying(false);
+    setCurrentTime(0);
+    if (audioRef.current) audioRef.current.currentTime = 0;
+  };
+
+  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const time = parseFloat(e.target.value);
+    if (audioRef.current) {
+      audioRef.current.currentTime = time;
+      setCurrentTime(time);
+    }
+  };
+
+  const skip = (seconds: number) => {
+    if (audioRef.current) {
+      audioRef.current.currentTime = Math.min(Math.max(audioRef.current.currentTime + seconds, 0), duration);
+    }
+  };
+
+  const toggleSpeed = () => {
+    const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
+    const currentIndex = speeds.indexOf(playbackRate);
+    const nextSpeed = speeds[(currentIndex + 1) % speeds.length];
+    setPlaybackRate(nextSpeed);
+    if (audioRef.current) {
+      audioRef.current.playbackRate = nextSpeed;
+    }
+  };
+
+  const formatTime = (time: number) => {
+    const minutes = Math.floor(time / 60);
+    const seconds = Math.floor(time % 60);
+    return `${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
+  };
 
   return (
     <div className="min-h-screen flex flex-col items-center py-12 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto">
@@ -215,39 +242,92 @@ function App() {
         </div>
 
         {/* Audio Player */}
-        {status === 'COMPLETED' && audioBuffer && (
+        {status === 'COMPLETED' && audioUrl && (
           <div className="bg-white rounded-2xl shadow-xl p-8 mb-8 border border-slate-100 animate-fade-in-up">
-            <div className="flex flex-col items-center space-y-4">
+            <div className="flex flex-col items-center space-y-6">
               <h3 className="text-lg font-semibold text-slate-800">Your Daily Brief is Ready</h3>
               
-              <div className="w-full bg-slate-100 rounded-full h-16 flex items-center justify-center relative overflow-hidden">
+              {/* Visualizer & Visual Status */}
+              <div className="w-full bg-slate-50 rounded-xl h-24 flex items-center justify-center relative overflow-hidden border border-slate-100">
                 <Visualizer isPlaying={isPlaying} />
               </div>
 
-              <div className="flex space-x-4">
-                {!isPlaying ? (
+              {/* HTML5 Audio Element (Hidden) */}
+              <audio 
+                ref={audioRef}
+                src={audioUrl}
+                onPlay={() => setIsPlaying(true)}
+                onPause={() => setIsPlaying(false)}
+                onTimeUpdate={handleTimeUpdate}
+                onLoadedMetadata={handleLoadedMetadata}
+                onEnded={handleEnded}
+              />
+
+              {/* Custom Controls */}
+              <div className="w-full space-y-4">
+                
+                {/* Progress Bar */}
+                <div className="flex items-center space-x-3">
+                  <span className="text-xs font-mono text-slate-500 w-10 text-right">{formatTime(currentTime)}</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max={duration || 0}
+                    step="0.1"
+                    value={currentTime}
+                    onChange={handleSeek}
+                    className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
+                  />
+                  <span className="text-xs font-mono text-slate-500 w-10">{formatTime(duration)}</span>
+                </div>
+
+                {/* Main Buttons */}
+                <div className="flex items-center justify-between sm:justify-center sm:space-x-12">
+                  
+                  {/* Speed Toggle */}
                   <button 
-                    onClick={playAudio}
-                    className="flex items-center space-x-2 bg-indigo-600 text-white px-6 py-3 rounded-full hover:bg-indigo-700 transition"
+                    onClick={toggleSpeed}
+                    className="text-xs font-bold text-slate-500 hover:text-indigo-600 w-12 py-1 rounded border border-slate-200 hover:border-indigo-300 transition"
                   >
-                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                    <span>Play Brief</span>
+                    {playbackRate}x
                   </button>
-                ) : (
+
+                  {/* Skip Back */}
+                  <button onClick={() => skip(-10)} className="p-2 text-slate-600 hover:text-indigo-600 hover:bg-slate-50 rounded-full transition">
+                    <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0019 16V8a1 1 0 00-1.6-.8l-5.333 4zM4.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0011 16V8a1 1 0 00-1.6-.8l-5.334 4z" />
+                    </svg>
+                  </button>
+
+                  {/* Play / Pause */}
                   <button 
-                    onClick={stopAudio}
-                    className="flex items-center space-x-2 bg-slate-800 text-white px-6 py-3 rounded-full hover:bg-slate-900 transition"
+                    onClick={togglePlay}
+                    className="w-16 h-16 flex items-center justify-center bg-indigo-600 text-white rounded-full hover:bg-indigo-700 shadow-lg hover:shadow-indigo-500/40 transition transform hover:scale-105"
                   >
-                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                    <span>Pause</span>
+                    {isPlaying ? (
+                      <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 9v6m4-6v6" />
+                      </svg>
+                    ) : (
+                      <svg className="w-8 h-8 ml-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                      </svg>
+                    )}
                   </button>
-                )}
+
+                  {/* Skip Forward */}
+                  <button onClick={() => skip(10)} className="p-2 text-slate-600 hover:text-indigo-600 hover:bg-slate-50 rounded-full transition">
+                    <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5l7 7-7 7M5 5l7 7-7 7" />
+                    </svg>
+                  </button>
+                  
+                  {/* Spacer for symmetry with speed button */}
+                  <div className="w-12" />
+
+                </div>
               </div>
+
             </div>
           </div>
         )}
@@ -263,6 +343,62 @@ function App() {
       </footer>
     </div>
   );
+}
+
+// --- Utility: AudioBuffer to WAV ---
+function bufferToWav(buffer: AudioBuffer): Blob {
+  const numOfChan = buffer.numberOfChannels;
+  const length = buffer.length * numOfChan * 2 + 44;
+  const bufferArr = new ArrayBuffer(length);
+  const view = new DataView(bufferArr);
+  const channels = [];
+  let i, sample;
+  let offset = 0;
+  let pos = 0;
+
+  // write WAVE header
+  setUint32(0x46464952); // "RIFF"
+  setUint32(length - 8); // file length - 8
+  setUint32(0x45564157); // "WAVE"
+
+  setUint32(0x20746d66); // "fmt " chunk
+  setUint32(16); // length = 16
+  setUint16(1); // PCM (uncompressed)
+  setUint16(numOfChan);
+  setUint32(buffer.sampleRate);
+  setUint32(buffer.sampleRate * 2 * numOfChan); // avg. bytes/sec
+  setUint16(numOfChan * 2); // block-align
+  setUint16(16); // 16-bit (hardcoded in this case)
+
+  setUint32(0x61746164); // "data" - chunk
+  setUint32(length - pos - 4); // chunk length
+
+  // write interleaved data
+  for(i = 0; i < buffer.numberOfChannels; i++)
+     channels.push(buffer.getChannelData(i));
+
+  while(pos < buffer.length) {
+     for(i = 0; i < numOfChan; i++) {
+         // interleave channels
+         sample = Math.max(-1, Math.min(1, channels[i][pos])); // clamp
+         sample = (0.5 + sample < 0 ? sample * 32768 : sample * 32767)|0; // scale to 16-bit signed int
+         view.setInt16(44 + offset, sample, true); // write 16-bit sample
+         offset += 2;
+     }
+     pos++;
+  }
+
+  // helper functions
+  function setUint16(data: number) {
+    view.setUint16(pos, data, true);
+    pos += 2;
+  }
+  function setUint32(data: number) {
+    view.setUint32(pos, data, true);
+    pos += 4;
+  }
+
+  return new Blob([bufferArr], { type: 'audio/wav' });
 }
 
 export default App;

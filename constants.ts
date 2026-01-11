@@ -20,7 +20,10 @@ export const RSS_FEEDS: Record<Topic, string[]> = {
     'https://www.business-standard.com/rss/home_page_top_stories.rss',
   ],
   [Topic.TECHNOLOGY]: [
-    'https://www.livemint.com/rss/AI',
+    'https://www.livemint.com/rss/technology',
+    'https://economictimes.indiatimes.com/tech/rssfeeds/13357270.cms',
+    'https://www.wionews.com/feeds/technology.xml',
+    'https://techcrunch.com/feed/',
   ],
 };
 
