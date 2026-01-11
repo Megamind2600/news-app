@@ -5,7 +5,6 @@ import StatusLog from './components/StatusLog';
 import Visualizer from './components/Visualizer';
 import { fetchArticles } from './services/rssService';
 import { summarizeArticle, verifySummary, generateAudioBrief } from './services/geminiService';
-import { MAX_ARTICLES_PER_TOPIC } from './constants';
 
 function App() {
   const [selectedTopics, setSelectedTopics] = useState<Topic[]>([]);
@@ -45,8 +44,9 @@ function App() {
     try {
       // 1. Fetch
       addLog(`Fetching RSS feeds for: ${selectedTopics.join(', ')}...`);
+      addLog(`Searching last 48 hours for sufficient volume...`);
       const articles = await fetchArticles(selectedTopics);
-      addLog(`Found ${articles.length} relevant articles from the last 24h.`, 'success');
+      addLog(`Found ${articles.length} relevant articles from sources.`, 'success');
 
       if (articles.length === 0) {
         addLog("No articles found. Try again later.", "warning");
@@ -60,8 +60,17 @@ function App() {
       
       const summarizedArticles: SummarizedArticle[] = [];
       
-      // Limit processing to save tokens/time for this demo
-      const articlesToProcess = articles.slice(0, selectedTopics.length * MAX_ARTICLES_PER_TOPIC);
+      // Target ~500-600 words total @ 50 words per summary => ~10-12 articles total.
+      const TARGET_TOTAL_ARTICLES = 12;
+      const quotaPerTopic = Math.ceil(TARGET_TOTAL_ARTICLES / selectedTopics.length);
+
+      // Select articles evenly across topics, taking the newest ones first
+      const articlesToProcess = selectedTopics.flatMap(topic => {
+        const topicArticles = articles.filter(a => a.topic === topic);
+        return topicArticles.slice(0, quotaPerTopic);
+      });
+
+      addLog(`Selected ${articlesToProcess.length} top stories for summarization.`);
 
       for (const article of articlesToProcess) {
         addLog(`Processing: "${article.title.substring(0, 40)}..."`);

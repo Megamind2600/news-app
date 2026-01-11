@@ -3,7 +3,8 @@ import { CORS_PROXY, RSS_FEEDS } from '../constants';
 
 export const fetchArticles = async (topics: Topic[]): Promise<Article[]> => {
   let allArticles: Article[] = [];
-  const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  // Use 48 hours (2 days) to ensure enough content if today's news volume is low
+  const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
 
   const fetchPromises = topics.flatMap(topic => 
     RSS_FEEDS[topic].map(async (url) => {
@@ -26,16 +27,18 @@ export const fetchArticles = async (topics: Topic[]): Promise<Article[]> => {
     allArticles = [...allArticles, ...articles];
   });
 
-  // Filter by date (last 24 hours) and deduplicate
+  // Filter by date (last 48 hours)
   const recentArticles = allArticles.filter(a => {
     const pubDate = new Date(a.pubDate);
-    return pubDate >= oneDayAgo;
+    return pubDate >= twoDaysAgo;
   });
 
-  // Simple deduplication by title similarity
+  // Deduplicate
   const uniqueArticles = deduplicateArticles(recentArticles);
 
-  return uniqueArticles;
+  // Sort by date descending (newest first)
+  // This ensures we prioritize the last 24h, but fall back to 24-48h ago if needed
+  return uniqueArticles.sort((a, b) => new Date(b.pubDate).getTime() - new Date(a.pubDate).getTime());
 };
 
 const parseRSS = (xmlText: string, topic: Topic): Article[] => {

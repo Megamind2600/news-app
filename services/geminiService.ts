@@ -9,11 +9,10 @@ const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
 export const summarizeArticle = async (article: Article): Promise<string> => {
   try {
     const prompt = `
-      Task: Create a comprehensive summary of the following news article for an MBA executive brief.
-      Constraint 1: The summary must be factual, neutral, and professional.
+      Task: Summarize the following news article for an MBA executive brief.
+      Constraint 1: The summary must be factual, neutral, and devoid of sensationalism.
       Constraint 2: No opinions, advice, or predictions.
-      Constraint 3: Target length is approximately 100-150 words. Elaborate on the business implications, market impact, and key stakeholders mentioned in the text.
-      Constraint 4: If the provided context is too short to support a 100-word summary, summarize the available information concisely without inventing details.
+      Constraint 3: Keep it under 50 words. Focus on the core business, political, or tech impact.
       
       Title: ${article.title}
       Source: ${article.source}
@@ -92,7 +91,8 @@ export const generateAudioBrief = async (articles: SummarizedArticle[]): Promise
   // Construct the full script
   const dateStr = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
   
-  let script = `Good morning. This is your executive brief for ${dateStr}. \n\n`;
+  // Changed greeting to be time-neutral
+  let script = `Hello. This is your executive brief for ${dateStr}. \n\n`;
   
   // Group by topic
   const grouped = articles.reduce((acc, curr) => {
@@ -103,7 +103,7 @@ export const generateAudioBrief = async (articles: SummarizedArticle[]): Promise
   Object.entries(grouped).forEach(([topic, items]) => {
     script += `In ${topic}: \n`;
     items.forEach(item => {
-      script += `${item.summary}\n\n`;
+      script += `${item.summary}\n`;
     });
     script += "\n";
   });

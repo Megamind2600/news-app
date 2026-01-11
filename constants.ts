@@ -26,5 +26,5 @@ export const RSS_FEEDS: Record<Topic, string[]> = {
 
 // Configuration
 export const SIMILARITY_THRESHOLD = 0.75; // Strictness for hallucination check
-export const MAX_ARTICLES_PER_TOPIC = 2; // Limit to keep brief short
+export const MAX_ARTICLES_PER_TOPIC = 10; // Increased limit to support dynamic balancing
 export const AUDIO_SAMPLE_RATE = 24000;
