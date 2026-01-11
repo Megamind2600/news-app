@@ -42,7 +42,6 @@ export const verifySummary = async (originalText: string, summaryText: string): 
     const cleanSummary = (summaryText || "").slice(0, 2048);
     
     // Use Promise.all with individual embedContent calls
-    // Note: The property must be 'contents' (plural), not 'content'
     const [originalResp, summaryResp] = await Promise.all([
       ai.models.embedContent({ 
         model, 
@@ -54,7 +53,6 @@ export const verifySummary = async (originalText: string, summaryText: string): 
       }),
     ]);
 
-    // Fixed: 'embedding' property does not exist on EmbedContentResponse, using 'embeddings' array.
     const vecA = originalResp.embeddings?.[0]?.values;
     const vecB = summaryResp.embeddings?.[0]?.values;
 
@@ -71,7 +69,6 @@ export const verifySummary = async (originalText: string, summaryText: string): 
 
   } catch (e) {
     console.error("Verification error", e);
-    // If embedding fails, we default to conservative skip
     return { score: 0, isVerified: false };
   }
 };
@@ -88,11 +85,8 @@ const cosineSimilarity = (vecA: number[], vecB: number[]): number => {
 export const generateAudioBrief = async (articles: SummarizedArticle[]): Promise<AudioBuffer | null> => {
   if (articles.length === 0) return null;
 
-  // Construct the full script
   const dateStr = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-  
-  // Changed greeting to be time-neutral
-  let script = `Hello. This is your executive brief for ${dateStr}. \n\n`;
+  const outputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({sampleRate: AUDIO_SAMPLE_RATE});
   
   // Group by topic
   const grouped = articles.reduce((acc, curr) => {
@@ -100,50 +94,81 @@ export const generateAudioBrief = async (articles: SummarizedArticle[]): Promise
     return acc;
   }, {} as Record<string, SummarizedArticle[]>);
 
+  // Break the script into chunks to avoid 500 API Errors with long context
+  const textChunks: string[] = [];
+  
+  // Chunk 1: Intro
+  textChunks.push(`Hello. This is your executive brief for ${dateStr}.`);
+
+  // Chunk per topic
   Object.entries(grouped).forEach(([topic, items]) => {
-    script += `In ${topic}: \n`;
+    let topicText = `In ${topic}. `;
     items.forEach(item => {
-      script += `${item.summary}\n`;
+      topicText += `${item.summary} `;
     });
-    script += "\n";
+    // Add a slight pause visually by separating chunks, but here we just push the text block
+    textChunks.push(topicText);
   });
 
-  script += "That concludes today's brief. Have a productive day.";
+  // Chunk 3: Outro
+  textChunks.push("That concludes today's brief. Have a productive day.");
 
-  try {
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash-preview-tts",
-      contents: [{ parts: [{ text: script }] }],
-      config: {
-        responseModalities: [Modality.AUDIO],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: 'Kore' }, // 'Kore' is a good calm voice
+  const audioBuffers: AudioBuffer[] = [];
+
+  // Serial processing to ensure order and avoid rate limits
+  for (const chunkText of textChunks) {
+    // Skip empty chunks
+    if (!chunkText.trim()) continue;
+
+    try {
+      const response = await ai.models.generateContent({
+        model: "gemini-2.5-flash-preview-tts",
+        contents: [{ parts: [{ text: chunkText }] }],
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: 'Kore' },
+            },
           },
         },
-      },
-    });
+      });
 
-    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    if (!base64Audio) throw new Error("No audio data returned");
-
-    const outputAudioContext = new (window.AudioContext || (window as any).webkitAudioContext)({sampleRate: AUDIO_SAMPLE_RATE});
-    const audioBuffer = await decodeAudioData(
-      decode(base64Audio),
-      outputAudioContext,
-      AUDIO_SAMPLE_RATE,
-      1
-    );
-
-    return audioBuffer;
-
-  } catch (e) {
-    console.error("TTS Generation Error", e);
-    return null;
+      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (base64Audio) {
+        const chunkBuffer = await decodeAudioData(
+          decode(base64Audio),
+          outputAudioContext,
+          AUDIO_SAMPLE_RATE,
+          1
+        );
+        audioBuffers.push(chunkBuffer);
+      }
+    } catch (e) {
+      console.error("TTS Chunk Error:", e);
+      // We continue to the next chunk so we don't fail the whole brief just because one part failed
+    }
   }
+
+  if (audioBuffers.length === 0) return null;
+
+  return mergeBuffers(audioBuffers, outputAudioContext);
 };
 
 // --- HELPER FUNCTIONS FOR AUDIO ---
+
+function mergeBuffers(buffers: AudioBuffer[], ctx: AudioContext): AudioBuffer {
+  const totalLength = buffers.reduce((acc, b) => acc + b.length, 0);
+  const result = ctx.createBuffer(1, totalLength, AUDIO_SAMPLE_RATE);
+  const channelData = result.getChannelData(0);
+  
+  let offset = 0;
+  for (const buffer of buffers) {
+    channelData.set(buffer.getChannelData(0), offset);
+    offset += buffer.length;
+  }
+  return result;
+}
 
 function decode(base64: string) {
   const binaryString = atob(base64);
